@@ -1,0 +1,26 @@
+body{
+    font-family: Arial, sans-serif;
+    text-align: center;
+    background: #faf8ef;
+    color: #776e65;
+}
+#grid-container{
+    display: grid;
+    grid-template-columns: repeat(10, 40px);
+    gap: 2px;
+    margin: 20px auto;
+}
+.row{
+    display: flex;
+}
+.tile{
+    width: 40px;
+    height: 40px;
+    background: #cdc1b4;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-weight: bold;
+    font-size: 18px;
+    border-radius: 3px;
+}
