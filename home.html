@@ -1,0 +1,344 @@
+{% load static %}
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Rahim Made GridMatch Game</title>
+<link rel="stylesheet" href="{% static 'game/style.css' %}">
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+html, body { height:100%; margin:0; padding:0; font-family: system-ui, Arial, sans-serif; }
+body{
+  background: radial-gradient(circle at 20% 20%, #fbc2ed 0%, #a6c1ee 35%, #6a8fe7 100%);
+  color:#fff; text-align:center; overflow-x:hidden; padding:16px;
+}
+h1{ text-shadow:2px 2px 4px rgba(0,0,0,.4); margin:8px 0 0; }
+#hud{ display:flex; gap:14px; justify-content:center; align-items:center; flex-wrap:wrap; margin:8px 0 12px; }
+.pill{ background:rgba(255,255,255,.15); padding:8px 12px; border-radius:999px; box-shadow:inset 0 1px 0 rgba(255,255,255,.25), 0 6px 16px rgba(0,0,0,.2); backdrop-filter: blur(6px); }
+button{ border:0; border-radius:999px; padding:8px 14px; font-weight:700; color:#1a1a1a; cursor:pointer; background:linear-gradient(135deg,#ffd66e,#ff9f7d); box-shadow:0 6px 16px rgba(0,0,0,.25); transition: transform .1s; }
+button:disabled{ opacity:.6; cursor:not-allowed; }
+button:active{ transform: translateY(1px); }
+#canvasWrap{ display:inline-block; position:relative; margin-top:10px; }
+#gameCanvas{ display:block; background: rgba(255,255,255,.08); border-radius:12px; box-shadow: 0 10px 30px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.25); }
+#pauseOverlay{ position:absolute; inset:0; display:none; align-items:center; justify-content:center; flex-direction:column; background:rgba(0,0,0,.55); border-radius:12px; font-size:44px; font-weight:800; letter-spacing:2px; text-shadow:0 2px 10px #000; animation: fadeIn 0.8s ease; }
+#pauseOverlay button{ margin-top:16px; font-size:18px; padding:10px 20px; }
+@keyframes fadeIn{ from{opacity:0; transform:scale(0.8);} to{opacity:1; transform:scale(1);} }
+</style>
+</head>
+<body>
+<h1>Rahim made GridMatch Game 🎮 </h1>
+
+<div id="hud">
+  <div class="pill">Score: <strong id="score">0</strong></div>
+  <div class="pill">Time left: <strong id="timer">60</strong>s</div>
+  <div class="pill">Target: <strong id="target">80</strong></div>
+  <button id="pauseBtn">Pause</button>
+  <button id="resumeBtn" disabled>Resume</button>
+  <button id="resetBtn">Start New Game</button>
+</div>
+
+<div id="canvasWrap">
+  <canvas id="gameCanvas" width="10" height="10"></canvas>
+  <div id="pauseOverlay"></div>
+</div>
+
+{{ grid|json_script:"grid-data" }}
+{{ size|json_script:"grid-size" }}
+
+<script>
+const MATCH_LENGTH = 3;
+const elements = ['🍎','🍌','🍇','🍒','🍑','🥭','🥝'];
+const TARGET_SCORE = 80;
+document.getElementById('target').textContent = TARGET_SCORE;
+const initialGrid = JSON.parse(document.getElementById('grid-data').textContent);
+const size = parseInt(document.getElementById('grid-size').textContent);
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const TARGET = 480;
+const tileSize = Math.floor(TARGET / size);
+canvas.width = tileSize * size;
+canvas.height = tileSize * size;
+
+let grid = JSON.parse(JSON.stringify(initialGrid));
+let score = 0;
+let timer = 60; 
+let timerInterval = null;
+let paused = false;
+let selected = null;
+let dragging = null;
+let animatingSwap = false;
+let initializing = true;
+let gameOver = false;
+
+const pauseOverlay = document.getElementById('pauseOverlay');
+const scoreEl = document.getElementById('score');
+const timerEl = document.getElementById('timer');
+
+// ================= Helper Functions =================
+function rcToXY(r,c){ return { x: c * tileSize, y: (size - 1 - r) * tileSize }; }
+function xyToRC(x,y){
+  if(x < 0 || y < 0 || x >= canvas.width || y >= canvas.height) return null;
+  const col = Math.floor(x / tileSize);
+  const rowFromTop = Math.floor(y / tileSize);
+  const r = size - 1 - rowFromTop;
+  return { r, c: col };
+}
+function inBounds(rc){ return rc && rc.r>=0 && rc.r<size && rc.c>=0 && rc.c<size; }
+function isAdjacent(a,b){ return a && b && ((Math.abs(a.r-b.r)===1 && a.c===b.c) || (Math.abs(a.c-b.c)===1 && a.r===b.r)); }
+function swapRC(a,b){ [grid[a.r][a.c], grid[b.r][b.c]] = [grid[b.r][b.c], grid[a.r][a.c]]; }
+
+// =================== Drawing ========================
+function draw(){
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  for(let r=0;r<size;r++){
+    for(let c=0;c<size;c++){
+      const ch = grid[r][c];
+      if(!ch) continue;
+      const {x,y} = rcToXY(r,c);
+      ctx.fillStyle = 'rgba(255,255,255,.08)';
+      ctx.fillRect(x,y,tileSize,tileSize);
+      ctx.fillStyle = '#fff';
+      ctx.font = `bold ${Math.floor(tileSize*0.7)}px system-ui, Arial`;
+      ctx.textAlign='center'; ctx.textBaseline='middle';
+      ctx.fillText(ch, x+tileSize/2, y+tileSize/2+1);
+    }
+  }
+  if(dragging){
+    ctx.save();
+    ctx.globalAlpha=0.9;
+    ctx.font=`bold ${Math.floor(tileSize*0.7)}px system-ui, Arial`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(grid[dragging.r][dragging.c], dragging.x, dragging.y);
+    ctx.restore();
+  }
+}
+
+// =================== Shiny Elimination ==================
+function shinyEliminate(cells){
+  const frames = 12;
+  let frame = 0;
+  function animate(){
+    draw();
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    for(const {r,c} of cells){
+      const {x,y} = rcToXY(r,c);
+      const scale = 1 + 0.3 * Math.sin(Math.PI*frame/frames);
+      ctx.translate(x+tileSize/2, y+tileSize/2);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = `hsl(${frame*30},100%,75%)`;
+      ctx.font = `bold ${Math.floor(tileSize*0.7)}px system-ui, Arial`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(grid[r][c],0,0);
+      ctx.setTransform(1,0,0,1,0,0);
+    }
+    ctx.restore();
+    frame++;
+    if(frame<=frames) requestAnimationFrame(animate);
+  }
+  animate();
+}
+
+function refillRandom(){
+  for(let r=0;r<size;r++){
+    for(let c=0;c<size;c++){
+      if(!grid[r][c]) grid[r][c] = elements[Math.floor(Math.random()*elements.length)];
+    }
+  }
+}
+
+function resolveMatches(){
+  let removed=false;
+  const mark = Array.from({length:size}, ()=> Array(size).fill(false));
+  // Horizontal check
+  for(let r=0;r<size;r++){
+    let count=1;
+    for(let c=1;c<size;c++){
+      if(grid[r][c] && grid[r][c]===grid[r][c-1]) count++;
+      else{
+        if(count>=MATCH_LENGTH){
+          for(let k=0;k<count;k++) mark[r][c-1-k]=true; removed=true;
+        }
+        count=1;
+      }
+    }
+    if(count>=MATCH_LENGTH){ for(let k=0;k<count;k++) mark[r][size-1-k]=true; removed=true; }
+  }
+  // Vertical check
+  for(let c=0;c<size;c++){
+    let count=1;
+    for(let r=1;r<size;r++){
+      if(grid[r][c] && grid[r][c]===grid[r-1][c]) count++;
+      else{ if(count>=MATCH_LENGTH){ for(let k=0;k<count;k++) mark[r-1-k][c]=true; removed=true; } count=1; }
+    }
+    if(count>=MATCH_LENGTH){ for(let k=0;k<count;k++) mark[size-1-k][c]=true; removed=true; }
+  }
+
+  if(removed){
+    const cellsToAnimate=[];
+    for(let r=0;r<size;r++){
+      for(let c=0;c<size;c++){
+        if(mark[r][c]){
+          cellsToAnimate.push({r,c});
+        }
+      }
+    }
+    shinyEliminate(cellsToAnimate);
+
+    // Remove + Score
+    for(let r=0;r<size;r++){
+      for(let c=0;c<size;c++){
+        if(mark[r][c]){ grid[r][c]=null; if(!initializing) score++; }
+      }
+    }
+    refillRandom();
+    scoreEl.textContent=String(score);
+  }
+  return removed;
+}
+
+function resolveCascade(){ let loops=0; while(resolveMatches() && loops<20) loops++; }
+function hasAnyMatch(){ let temp=JSON.stringify(grid); let found=resolveMatches(); grid=JSON.parse(temp); return found; }
+
+function animateSwap(from,to,callback,swapBack=false){
+  animatingSwap=true;
+  const start=rcToXY(from.r,from.c);
+  const end=rcToXY(to.r,to.c);
+  const elFrom=grid[from.r][from.c];
+  const elTo=grid[to.r][to.c];
+  const duration=150;
+  const startTime=performance.now();
+
+  function step(now){
+    const t=Math.min(1,(now-startTime)/duration);
+    const x=start.x+(end.x-start.x)*t;
+    const y=start.y+(end.y-start.y)*t;
+    draw();
+    ctx.save();
+    ctx.font=`bold ${Math.floor(tileSize*0.7)}px system-ui, Arial`;
+    ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(elFrom,x+tileSize/2,y+tileSize/2);
+    ctx.fillText(elTo,end.x+tileSize/2-(end.x-start.x)*t,end.y+tileSize/2-(end.y-start.y)*t);
+    ctx.restore();
+    if(t<1) requestAnimationFrame(step);
+    else{
+      swapRC(from,to);
+      if(resolveMatches() || swapBack){
+        resolveCascade();
+        animatingSwap=false;
+        if(score>=TARGET_SCORE && !gameOver){
+          gameOver=true;
+          clearInterval(timerInterval);
+          showWinMessage();
+        }
+        callback && callback();
+      } else { animateSwap(from,to,callback,true); }
+    }
+  }
+  requestAnimationFrame(step);
+}
+
+// ================== Game Controls ===================
+function showWinMessage(){
+  pauseOverlay.style.display='flex';
+  pauseOverlay.innerHTML="🎉 YOU WIN! 🎉";
+  setTimeout(()=>{
+    pauseOverlay.innerHTML=`🎉 YOU WIN! 🎉
+      <div style="font-size:22px; margin-top:12px;">Start New Game?</div>
+      <div>
+        <button id="yesBtn">Yes</button>
+        <button id="noBtn">No</button>
+      </div>`;
+    document.getElementById('yesBtn').onclick=()=>{ resetGame(); };
+    document.getElementById('noBtn').onclick=()=>{ pauseOverlay.innerHTML="❌ GAME OVER ❌"; };
+  },2000);
+}
+
+function showLoseMessage(){
+  pauseOverlay.style.display='flex';
+  pauseOverlay.innerHTML="❌ TIME OVER ❌";
+  setTimeout(()=>{
+    pauseOverlay.innerHTML=`❌ TIME OVER ❌
+      <div style="font-size:22px; margin-top:12px;">Start New Game?</div>
+      <div>
+        <button id="yesBtn">Yes</button>
+        <button id="noBtn">No</button>
+      </div>`;
+    document.getElementById('yesBtn').onclick=()=>{ resetGame(); };
+    document.getElementById('noBtn').onclick=()=>{ pauseOverlay.innerHTML="❌ GAME STOPPED ❌"; };
+  },2000);
+}
+
+function canvasPos(evt){
+  const rect = canvas.getBoundingClientRect();
+  return { x:(evt.clientX-rect.left)*(canvas.width/rect.width), y:(evt.clientY-rect.top)*(canvas.height/rect.height) };
+}
+
+function onPointerDown(x,y){ if(paused||animatingSwap||gameOver) return; const rc=xyToRC(x,y); if(!rc) return; selected=rc; dragging={r:rc.r,c:rc.c,startX:x,startY:y,x,y}; }
+function onPointerMove(x,y){ if(dragging) { dragging.x=x; dragging.y=y; } }
+function onPointerUp(x,y){
+  if(!dragging){ selected=null; return; }
+  const dx=x-dragging.startX, dy=y-dragging.startY;
+  const dist=Math.hypot(dx,dy);
+  const from={r:dragging.r,c:dragging.c};
+  let to=null;
+  if(dist>tileSize*0.35){
+    if(Math.abs(dx)>Math.abs(dy)) to={r:from.r,c:from.c+(dx>0?1:-1)};
+    else to={r:from.r+(dy>0?-1:1),c:from.c};
+  } else { const t=xyToRC(x,y); if(t && isAdjacent(selected,t)) to=t; }
+  if(to && inBounds(to) && isAdjacent(from,to)){
+    animateSwap(from,to,()=>{});
+  }
+  selected=null; dragging=null;
+}
+
+canvas.addEventListener('mousedown',e=>{ const p=canvasPos(e); onPointerDown(p.x,p.y); });
+window.addEventListener('mousemove',e=>{ if(!dragging) return; const p=canvasPos(e); onPointerMove(p.x,p.y); });
+window.addEventListener('mouseup',e=>{ const p=canvasPos(e); onPointerUp(p.x,p.y); });
+canvas.addEventListener('touchstart',e=>{ const t=e.changedTouches[0]; const rect=canvas.getBoundingClientRect(); const x=(t.clientX-rect.left)*(canvas.width/rect.width); const y=(t.clientY-rect.top)*(canvas.height/rect.height); onPointerDown(x,y); e.preventDefault(); },{passive:false});
+canvas.addEventListener('touchmove',e=>{ const t=e.changedTouches[0]; const rect=canvas.getBoundingClientRect(); const x=(t.clientX-rect.left)*(canvas.width/rect.width); const y=(t.clientY-rect.top)*(canvas.height/rect.height); onPointerMove(x,y); e.preventDefault(); },{passive:false});
+canvas.addEventListener('touchend',e=>{ const t=e.changedTouches[0]; const rect=canvas.getBoundingClientRect(); const x=(t.clientX-rect.left)*(canvas.width/rect.width); const y=(t.clientY-rect.top)*(canvas.height/rect.height); onPointerUp(x,y); e.preventDefault(); },{passive:false});
+
+function startTimer(){
+  if(timerInterval) clearInterval(timerInterval);
+  timerInterval=setInterval(()=>{
+    if(paused || gameOver) return;
+    timer--; timerEl.textContent=String(timer);
+    if(timer<=0){
+      clearInterval(timerInterval);
+      gameOver=true;
+      showLoseMessage();
+    }
+  },1000);
+}
+
+function resetTimer(){ timer=60; timerEl.textContent=String(timer); }
+
+function resetGame(){
+  paused=false; gameOver=false; pauseOverlay.style.display='none';
+  document.getElementById('resumeBtn').disabled=true;
+  document.getElementById('pauseBtn').disabled=false;
+  grid=JSON.parse(JSON.stringify(initialGrid));
+  score = 0;
+  scoreEl.textContent=String(score);
+  initializing=true;
+  while(hasAnyMatch()){ for(let r=0;r<size;r++){ for(let c=0;c<size;c++){ grid[r][c]=elements[Math.floor(Math.random()*elements.length)]; } } }
+  initializing=false;
+  selected=null; dragging=null; resetTimer(); startTimer();
+}
+
+document.getElementById('pauseBtn').addEventListener('click',()=>{ paused=true; pauseOverlay.style.display='flex'; pauseOverlay.innerHTML="PAUSED"; document.getElementById('pauseBtn').disabled=true; document.getElementById('resumeBtn').disabled=false; });
+document.getElementById('resumeBtn').addEventListener('click',()=>{ paused=false; pauseOverlay.style.display='none'; document.getElementById('pauseBtn').disabled=false; document.getElementById('resumeBtn').disabled=true; });
+document.getElementById('resetBtn').addEventListener('click',resetGame);
+
+initializing=true;
+while(hasAnyMatch()){ for(let r=0;r<size;r++){ for(let c=0;c<size;c++){ grid[r][c]=elements[Math.floor(Math.random()*elements.length)]; } } }
+initializing=false;
+
+draw(); startTimer();
+function tick(){ draw(); requestAnimationFrame(tick); } tick();
+</script>
+</body>
+</html>
